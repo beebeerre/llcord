@@ -417,7 +417,7 @@
   }
 
   function loadStore() {
-    var store = { accounts: [], activeId: null };
+    var store = { accounts: [], activeId: null, sessionAccountId: null };
     try {
       var parsed = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
       if (parsed && Array.isArray(parsed.accounts)) {
@@ -438,6 +438,7 @@
           };
         });
         store.activeId = typeof parsed.activeId === 'string' ? parsed.activeId : null;
+        store.sessionAccountId = typeof parsed.sessionAccountId === 'string' ? parsed.sessionAccountId : null;
       }
     } catch (e) {}
 
@@ -463,11 +464,13 @@
       }
     }
 
-    if (store.accounts.some(function (account) { return account.temporary === true; })) {
-      store.accounts = store.accounts.filter(function (account) { return account.temporary !== true; });
-      if (!getAccountFromStore(store, store.activeId)) {
-        store.activeId = store.accounts.length ? store.accounts[0].id : null;
-      }
+    // Migrate legacy temporary accounts to persistent saved accounts.
+    var migratedTemporary = false;
+    store.accounts.forEach(function (account) {
+      if (account.temporary === true) { account.temporary = false; migratedTemporary = true; }
+    });
+    if (migratedTemporary) {
+      try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) {}
     }
     sanitizeStore(store);
     return store;
@@ -481,7 +484,7 @@
     store.accounts.forEach(function (account) {
       var idKey = String(account.id || '').toLowerCase();
       var nameKey = normalizeAccountName(account.name);
-      if (isCypherusName(account.name) || !idKey || usedIds[idKey] || (nameKey && usedNames[nameKey])) {
+      if (!idKey || usedIds[idKey] || (nameKey && usedNames[nameKey])) {
         changed = true;
         return;
       }
@@ -493,6 +496,10 @@
     store.accounts = clean;
     if (!getAccountFromStore(store, store.activeId)) {
       store.activeId = clean.length ? clean[0].id : null;
+      changed = true;
+    }
+    if (store.sessionAccountId && !getAccountFromStore(store, store.sessionAccountId)) {
+      store.sessionAccountId = null;
       changed = true;
     }
     if (changed) {
@@ -514,6 +521,7 @@
   function deleteTemporaryAccount(id, notify) {
     var account = getAccount(id);
     if (!account || !account.temporary) return false;
+    if (isAdminAccount(account)) return false;
     var userId = (state.self && state.account && state.account.id === id) ? state.self.userId : (account.userId || '');
     state.store.accounts = state.store.accounts.filter(function (item) { return item.id !== id; });
     if (state.store.activeId === id) {
@@ -529,21 +537,10 @@
   }
 
   function purgeCypherusAccounts() {
-    var removed = state.store.accounts.filter(function (account) { return isAdminAccount(account); });
-    if (!removed.length) return 0;
-    var wasActive = state.account && isAdminAccount(state.account);
-    state.store.accounts = state.store.accounts.filter(function (account) { return !isAdminAccount(account); });
-    if (!getAccount(state.store.activeId)) {
-      state.store.activeId = state.store.accounts.length ? state.store.accounts[0].id : null;
-    }
-    if (wasActive) {
-      state.account = null;
-      if (state.room) leaveRoom().catch(function () {});
-    }
-    saveStore();
+    // Keep saved accounts intact (including Cypherus). This is now a no-op for compatibility.
     renderAccountList();
     renderAdminAccounts();
-    return removed.length;
+    return 0;
   }
 
   function getAccount(id) {
@@ -680,6 +677,7 @@
   var APP_VERSION = String(CONFIG.appVersion || 'dev');
   var UPDATE_URL = String(CONFIG.updateUrl || 'version.json');
   var UPDATE_SEEN_KEY = 'gcchat.v1.seenVersion';
+  var UPDATE_APPLIED_KEY = 'gcchat.v1.appliedVersion';
   var updateCheckTimer = null;
 
   function showUpdateBanner(version) {
@@ -716,6 +714,19 @@
     }
   }
 
+  function notifyAppliedUpdate() {
+    try {
+      var seen = localStorage.getItem(UPDATE_SEEN_KEY) || '';
+      var applied = localStorage.getItem(UPDATE_APPLIED_KEY) || '';
+      if (seen && seen === APP_VERSION && applied !== APP_VERSION) {
+        localStorage.setItem(UPDATE_APPLIED_KEY, APP_VERSION);
+        toast('LLCord updated to ' + APP_VERSION);
+      } else if (!applied) {
+        localStorage.setItem(UPDATE_APPLIED_KEY, APP_VERSION);
+      }
+    } catch (e) {}
+  }
+
   function startUpdateChecks() {
     var btn = $('update-reload');
     var dismiss = $('update-dismiss');
@@ -723,6 +734,7 @@
       try { window.location.reload(); } catch (e) { window.location.href = window.location.href; }
     });
     if (dismiss) dismiss.addEventListener('click', hideUpdateBanner);
+    notifyAppliedUpdate();
     checkForUpdate(false);
     if (updateCheckTimer) clearInterval(updateCheckTimer);
     updateCheckTimer = setInterval(function () { checkForUpdate(false); }, 5 * 60 * 1000);
@@ -856,125 +868,18 @@
     return null;
   }
 
-  function rememberRequest(userId, record, direction) {
-    if (!userId || !record || isBlocked(userId)) return false;
-    var existing = state.relationships.requests[userId];
-    if (existing && existing.direction !== direction) existing = null;
-    var request = existing || { direction: direction, ts: Number(record.ts) || Date.now(), messages: [] };
-    var profile = direction === 'outgoing' ? normalizeProfile(profileFor(userId)) : normalizeProfile(record);
-    request.direction = direction;
-    request.name = profile.name;
-    request.icon = profile.icon;
-    request.color = profile.color;
-    request.avatar = profile.avatar;
-    var message = normalizeRequestMessage(record, record.from);
-    var duplicate = false;
-    for (var i = 0; i < request.messages.length; i++) {
-      if (request.messages[i].id === message.id) { duplicate = true; break; }
-    }
-    if (!duplicate) {
-      request.messages.push(message);
-      while (request.messages.length > REQUEST_LIMIT) request.messages.shift();
-    }
-    request.text = message.text || 'Sent an attachment';
-    request.ts = Math.max(Number(request.ts) || 0, message.ts);
-    state.relationships.requests[userId] = request;
-    saveRelationships();
-    renderSidebar();
-    return true;
-  }
+  function rememberRequest(){ return false; }
 
-  function sendRequestAction(userId, action, record) {
-    if (!state.chatAction || !state.self || !userId) return;
-    var payload = {
-      kind: 'dm-request',
-      id: randomId(),
-      action: action,
-      from: state.self.userId,
-      to: userId,
-      name: state.account ? state.account.name : 'Member',
-      icon: state.account ? state.account.icon : '💬',
-      color: state.account ? state.account.color : '#23a55a',
-      avatar: state.account ? state.account.avatar || '' : '',
-      ts: Date.now()
-    };
-    if (record) payload.message = normalizeRequestMessage(record, state.self.userId);
-    state.chatAction.send(payload, { target: userId }).catch(function (error) {
-      toast('Request could not be delivered: ' + (error && error.message ? error.message : String(error)));
-    });
-  }
+  function sendRequestAction(){ return Promise.resolve(); }
 
   function addRequestMessagesToHistory(userId, request) {
     if (!request || !Array.isArray(request.messages)) return;
     request.messages.forEach(function (message) { addHistory(userId, normalizeRequestMessage(message, message.from)); });
   }
 
-  function finalizeRequest(userId, replyToSender, openChat) {
-    var request = state.relationships.requests[userId];
-    if (!request) return;
-    var direction = request.direction;
-    var live = state.profileState && state.profileState.getAll ? state.profileState.getAll()[userId] : null;
-    var acceptedProfile = (direction === 'outgoing' && live) ? normalizeProfile(live) : normalizeProfile(request);
-    state.relationships.accepted[userId] = acceptedProfile;
-    delete state.relationships.requests[userId];
-    addRequestMessagesToHistory(userId, request);
-    saveRelationships();
-    if (replyToSender) sendRequestAction(userId, 'accept');
-    renderMembers();
-    renderMessages();
-    if (openChat) openConversation(userId);
-    toast('Direct messages with ' + (acceptedProfile.name || 'this member') + ' are ready.');
-  }
+  function finalizeRequest(){}
 
-  function handleRequestAction(message, from) {
-    if (!message || !state.self || message.to !== state.self.userId) return;
-    if (isBlocked(from)) return;
-    var action = String(message.action || '');
-    var incoming = message.message ? normalizeRequestMessage(message.message, from) : null;
-
-    if (action === 'new') {
-      if (!incoming || !incoming.text.trim()) return;
-      if (isAccepted(from)) {
-        addHistory(from, incoming);
-        if (state.active === from) renderMessages();
-        else markUnread(from);
-        return;
-      }
-      if (rememberRequest(from, incoming, 'incoming')) {
-        toast((incoming.name || 'Someone') + ' sent you a message request');
-      }
-      return;
-    }
-
-    if (action === 'accept') {
-      var outgoing = state.relationships.requests[from];
-      if (outgoing && outgoing.direction === 'outgoing') {
-        finalizeRequest(from, false, false);
-        if (state.active === from) renderMessages();
-        toast((outgoing.name || 'They') + ' accepted your message request.');
-      } else if (incoming) {
-        addHistory(from, incoming);
-        renderMembers();
-        if (state.active === from) renderMessages();
-      }
-      return;
-    }
-
-    if (action === 'ignore') {
-      if (state.relationships.requests[from]) {
-        delete state.relationships.requests[from];
-        saveRelationships();
-        renderSidebar();
-        toast('Your message request was not accepted.');
-      }
-      return;
-    }
-
-    if (action === 'block') {
-      blockUser(from, message, false);
-      toast('You can no longer message this person.');
-    }
-  }
+  function handleRequestAction(){}
 
   function ignoreRequest(userId) {
     var request = state.relationships.requests[userId];
@@ -998,17 +903,7 @@
     toast('Message request cancelled.');
   }
 
-  function handleRequestListClick(event) {
-    var button = event.target.closest ? event.target.closest('[data-request-action]') : null;
-    if (!button) return;
-    var userId = button.dataset.requestId;
-    var action = button.dataset.requestAction;
-    if (!userId) return;
-    if (action === 'accept') finalizeRequest(userId, true, true);
-    else if (action === 'ignore') ignoreRequest(userId);
-    else if (action === 'block') blockUser(userId, null, true);
-    else if (action === 'cancel') cancelRequest(userId);
-  }
+  function handleRequestListClick(){}
 
   function blockUser(userId, profile, notify) {
     if (!userId) return;
@@ -1021,7 +916,6 @@
     if (state.active === userId) state.active = ROOM_CONVERSATION;
     saveRelationships();
     if (notify !== false) sendRequestAction(userId, 'block');
-    renderMembers();
     renderMessages();
     toast('Person blocked. Their messages will be ignored.');
   }
@@ -1030,7 +924,6 @@
     if (!userId || !state.relationships.blocked[userId]) return;
     delete state.relationships.blocked[userId];
     saveRelationships();
-    renderMembers();
     renderMessages();
     toast('Person unblocked.');
   }
@@ -1328,14 +1221,12 @@
 
   function markUnread(conversation) {
     state.unread[conversation] = (state.unread[conversation] || 0) + 1;
-    renderMembers();
-  }
+    }
 
   function clearUnread(conversation) {
     if (!state.unread[conversation]) return;
     delete state.unread[conversation];
-    renderMembers();
-  }
+    }
 
   function readFileAsDataURL(file) {
     return new Promise(function (resolve, reject) {
@@ -1396,13 +1287,18 @@
   async function autoJoin(account) {
     if (!account) return;
     state.store.activeId = account.id;
+    state.store.sessionAccountId = account.id;
     saveStore();
     state.account = account;
     $('auto-join-name').textContent = account.name;
     $('auto-join-note').hidden = false;
     try {
       await startRoom(state.roomId, state.password, account);
+      state.store.sessionAccountId = account.id;
+      state.store.activeId = account.id;
+      saveStore();
     } catch (error) {
+      saveStore();
       toast('Could not join: ' + (error && error.message ? error.message : String(error)));
       showAccountList();
     } finally {
@@ -1427,7 +1323,7 @@
   }
 
   async function startRoom(roomId, password, account) {
-    if (state.room) await leaveRoom();
+    if (state.room) await leaveRoom({ preserveSession: true });
 
     state.account = account;
 
@@ -1466,7 +1362,6 @@
     state.unread = {};
 
     profileState.onChange(function () {
-      renderMembers();
       renderMessages();
     });
 
@@ -1519,12 +1414,6 @@
       if (record.kind === 'dm') {
         if (record.to !== state.self.userId) return;
         if (isBlocked(from)) return;
-        if (!isAccepted(from)) {
-          if (rememberRequest(from, record, 'incoming')) {
-            toast(record.name + ' sent you a message request');
-          }
-          return;
-        }
         if (addHistory(from, record)) {
           if (state.active === from) renderMessages();
           else {
@@ -1556,8 +1445,7 @@
 
       if (message.kind === 'file' && message.file) {
         if (message.to && message.to !== state.self.userId) return;
-        if (message.to && (isBlocked(from) || !isAccepted(from))) {
-          toast((message.name || 'Someone') + ' sent a file. Accept their message request first.');
+        if (message.to && isBlocked(from)) {
           return;
         }
         var incoming = message.file;
@@ -1628,10 +1516,10 @@
       applyFileMessage(message, record);
     });
 
-    room.onUserJoin(function () { renderMembers(); updateStatus(); broadcastChannelMeta(true); }, { replay: true });
-    room.onUserLeave(function () { renderMembers(); updateStatus(); });
-    room.onPeerJoin(function (peerId) { renderMembers(); updateStatus(); if (state.voice.joined) sendVoiceState(peerId); }, { replay: true });
-    room.onPeerLeave(function (peerId) { renderMembers(); updateStatus(); removeRemoteVoiceUser(voiceUserId(peerId)); renderVoicePanel(); });
+    room.onUserJoin(function () { updateStatus(); broadcastChannelMeta(true); }, { replay: true });
+    room.onUserLeave(function () { updateStatus(); });
+    room.onPeerJoin(function (peerId) { updateStatus(); if (state.voice.joined) sendVoiceState(peerId); }, { replay: true });
+    room.onPeerLeave(function (peerId) { updateStatus(); removeRemoteVoiceUser(voiceUserId(peerId)); renderVoicePanel(); });
     room.onError(function (error) {
       var code = error && error.code ? error.code + ': ' : '';
       toast('Connection issue — ' + code + (error && error.message ? error.message : 'unknown error'));
@@ -1678,15 +1566,15 @@
     leaveVoice(true);
     try { await room.leave(); } catch (e) {}
 
+    if (!preserveSession) { state.store.sessionAccountId = null; saveStore(); }
     var deleted = false;
-    if (!preserveTemporary && leavingAccountId) deleted = deleteTemporaryAccount(leavingAccountId, false);
 
     $('chat').hidden = true;
     $('setup').hidden = false;
     $('message-input').value = '';
-    showAccountList();
+    if (state.store.accounts.length) showAccountList(); else showAccountForm(null);
     updateAdminControls();
-    if (deleted) toast('Temporary account deleted after leaving the room.');
+
   }
 
   function updateStatus() {
@@ -2065,56 +1953,14 @@
   }
 
   function renderMembers() {
-    if (!state.room || !state.self) return;
-
-    var list = $('member-list');
-    list.innerHTML = '';
-    var users = state.room.getUsers();
-    var onlineIds = [state.self.userId].concat(Object.keys(users));
-    var offlineIds = knownOfflineUsers().map(function (user) { return user.id; }).filter(function (id) {
-      return onlineIds.indexOf(id) === -1;
-    });
-    var ids = onlineIds.concat(offlineIds);
-
-    ids.sort(function (a, b) {
-      if (a === state.self.userId) return -1;
-      if (b === state.self.userId) return 1;
-      var aOffline = offlineIds.indexOf(a) !== -1;
-      var bOffline = offlineIds.indexOf(b) !== -1;
-      if (aOffline !== bOffline) return aOffline ? 1 : -1;
-      return String(profileFor(a).name).localeCompare(String(profileFor(b).name));
-    });
-
-    ids.forEach(function (id) {
-      var profile = profileFor(id);
-      var unread = state.unread[id] || 0;
-      var isOffline = offlineIds.indexOf(id) !== -1;
-      var status = isOffline ? 'Offline' : (id === state.self.userId ? (isAdminAccount(state.account) ? 'You · Admin' : 'You') : 'Online');
-      var li = document.createElement('li');
-      li.innerHTML =
-        '<button class="member' + (isOffline ? ' offline' : '') + (state.active === id ? ' active' : '') + '" type="button" data-user="' + escapeHtml(id) + '">' +
-          avatarHtml(profile, 'small') +
-          '<span class="member-meta"><strong>' + escapeHtml(profile.name || 'Guest') + '</strong>' +
-          '<small>' + status + '</small></span>' +
-          (unread ? '<span class="unread-badge">' + unread + '</span>' : '') +
-        '</button>';
-      list.appendChild(li);
-    });
-
-    $('member-count').textContent = String(ids.length);
-
-    var roomUnread = state.unread[ROOM_CONVERSATION] || 0;
-    var badge = $('room-unread');
-    if (roomUnread) {
-      badge.textContent = String(roomUnread);
-      badge.hidden = false;
-    } else {
-      badge.hidden = true;
-    }
-    $('room-channel').classList.toggle('active', state.active === ROOM_CONVERSATION);
-    renderSidebar();
-    if (state.devMode) renderAdminAccounts();
-  }
+  var roomUnread = state.unread[ROOM_CONVERSATION] || 0;
+  var badge = room-unread;
+  if (badge) { badge.textContent = String(roomUnread); badge.hidden = !roomUnread; }
+  var roomBtn = room-channel;
+  if (roomBtn) roomBtn.classList.toggle('active', state.active === ROOM_CONVERSATION);
+  renderSidebar();
+  if (state.devMode) renderAdminAccounts();
+}
 
   function lastMessagePreview(userId) {
     var list = getHistory(userId);
@@ -2129,23 +1975,29 @@
     if (!list) return;
     if (!state.self) { list.innerHTML = ''; return; }
     var ids = {};
-    Object.keys(state.relationships.accepted).forEach(function (id) { ids[id] = true; });
-    Object.keys(state.history).forEach(function (id) { if (isDmConversation(id)) ids[id] = true; });
-    Object.keys(state.unread).forEach(function (id) { if (isDmConversation(id)) ids[id] = true; });
+    var users = state.room && state.room.getUsers ? state.room.getUsers() : {};
+    Object.keys(users).forEach(function (id) { if (id !== state.self.userId) ids[id] = true; });
+    knownOfflineUsers().forEach(function (user) { if (user.id !== state.self.userId) ids[user.id] = true; });
+    Object.keys(state.relationships.accepted).forEach(function (id) { if (id !== state.self.userId) ids[id] = true; });
+    Object.keys(state.history).forEach(function (id) { if (isDmConversation(id) && id !== state.self.userId) ids[id] = true; });
+    Object.keys(state.unread).forEach(function (id) { if (isDmConversation(id) && id !== state.self.userId) ids[id] = true; });
     var idList = Object.keys(ids).filter(function (id) {
-      return id && id !== state.self.userId && !isBlocked(id);
+      return id && !isBlocked(id);
     });
     idList.sort(function (a, b) {
+      var aOnline = !!users[a], bOnline = !!users[b];
+      if (aOnline !== bOnline) return aOnline ? -1 : 1;
       var aList = getHistory(a);
       var bList = getHistory(b);
       var aTs = aList.length ? Number(aList[aList.length - 1].ts) || 0 : 0;
       var bTs = bList.length ? Number(bList[bList.length - 1].ts) || 0 : 0;
-      return bTs - aTs;
+      if (aTs !== bTs) return bTs - aTs;
+      return String(profileFor(a).name || '').localeCompare(String(profileFor(b).name || ''));
     });
 
     list.innerHTML = '';
     if (!idList.length) {
-      list.innerHTML = '<div class="empty-list-note">No direct messages yet. Tap + to message someone.</div>';
+      list.innerHTML = '<div class="empty-list-note">No peers found yet.</div>';
       return;
     }
     idList.forEach(function (id) {
@@ -2155,58 +2007,18 @@
       row.type = 'button';
       row.className = 'dm-row' + (state.active === id ? ' active' : '');
       row.dataset.user = id;
+      var online = !!(state.room && state.room.getUsers && state.room.getUsers()[id]);
+      var preview = getHistory(id).length ? lastMessagePreview(id) : (online ? 'Online' : 'Offline');
       row.innerHTML =
         avatarHtml(profile, 'small') +
         '<span class="dm-meta"><strong>' + escapeHtml(profile.name || 'Member') + '</strong>' +
-        '<small>' + escapeHtml(lastMessagePreview(id)) + '</small></span>' +
+        '<small>' + escapeHtml(preview) + '</small></span>' +
         (unread ? '<span class="unread-badge">' + escapeHtml(String(unread)) + '</span>' : '');
       list.appendChild(row);
     });
   }
 
-  function renderRequests() {
-    var list = $('request-list');
-    if (!list) return;
-    var ids = Object.keys(state.relationships.requests).sort(function (a, b) {
-      return (Number(state.relationships.requests[b].ts) || 0) - (Number(state.relationships.requests[a].ts) || 0);
-    });
-    var incoming = ids.filter(function (id) { return state.relationships.requests[id].direction === 'incoming'; });
-    var count = incoming.length;
-    var countNode = $('request-count');
-    if (countNode) countNode.textContent = String(count);
-    var badge = $('mobile-request-badge');
-    if (badge) {
-      badge.textContent = String(count);
-      badge.hidden = count === 0;
-    }
-
-    list.innerHTML = '';
-    if (!ids.length) {
-      list.innerHTML = '<div class="empty-list-note">No message requests. New people will show up here first.</div>';
-      return;
-    }
-    ids.forEach(function (id) {
-      var request = state.relationships.requests[id];
-      var live = state.profileState && state.profileState.getAll ? state.profileState.getAll()[id] : null;
-      var profile = live ? normalizeProfile(live) : normalizeProfile(request);
-      var row = document.createElement('div');
-      row.className = 'request-row';
-      row.innerHTML =
-        avatarHtml(profile, 'small') +
-        '<span class="request-meta"><strong>' + escapeHtml(profile.name || 'Member') + '</strong>' +
-        '<small>' + (request.direction === 'incoming'
-          ? escapeHtml(request.text || 'Wants to chat')
-          : 'Waiting to accept · ' + escapeHtml(request.text || 'Message sent')) + '</small></span>' +
-        '<span class="request-actions">' +
-        (request.direction === 'incoming'
-          ? '<button type="button" data-request-id="' + escapeHtml(id) + '" data-request-action="accept">Accept</button>' +
-            '<button type="button" data-request-id="' + escapeHtml(id) + '" data-request-action="ignore">Ignore</button>' +
-            '<button type="button" data-request-id="' + escapeHtml(id) + '" data-request-action="block">Block</button>'
-          : '<button type="button" data-request-id="' + escapeHtml(id) + '" data-request-action="cancel">Cancel</button>') +
-        '</span>';
-      list.appendChild(row);
-    });
-  }
+  function renderRequests(){} 
 
   function setMobileTab(tab) {
     state.mobileTab = tab || 'chats';
@@ -2245,7 +2057,7 @@
 
     list.innerHTML = '';
     if (!idList.length) {
-      list.innerHTML = '<div class="empty-list-note">No people found yet. They will appear when they join the room.</div>';
+      list.innerHTML = '<div class="empty-list-note">No people found yet.</div>';
       return;
     }
     idList.forEach(function (id) {
@@ -2258,7 +2070,7 @@
       button.innerHTML =
         avatarHtml(profile, 'small') +
         '<span class="member-meta"><strong>' + escapeHtml(profile.name || 'Member') + '</strong>' +
-        '<small>' + (online ? 'Online · send a message request' : 'Offline · they can accept later') + '</small></span>';
+        '<small>' + (online ? 'Online' : 'Offline') + '</small></span>';
       list.appendChild(button);
     });
   }
@@ -2291,8 +2103,7 @@
       list.appendChild(block);
     });
     renderDmList();
-    renderRequests();
-  }
+    }
 
   function fileIconHtml(mime, name) {
     var value = String(mime || '') + ' ' + String(name || '');
@@ -2445,39 +2256,28 @@
     var isGroup = isRoom || isChannel;
     var profile = isGroup ? null : profileFor(state.active);
     var isBlockedDm = isDm && isBlocked(state.active);
-    var isPendingDm = isDm && !isBlockedDm && !isAccepted(state.active);
     $('conversation-title').textContent = chatTitle(state.active);
     $('conversation-subtitle').textContent = isChannel
-      ? 'Channel chat · everyone in the room'
+      ? ''
       : isRoom
-        ? groupDescription()
+        ? ''
         : isBlockedDm
           ? 'Blocked · messages are ignored'
-          : isPendingDm
-            ? 'Message request · they must accept before chatting'
-            : 'Only you and ' + (profile ? profile.name : 'this member') + ' can see these messages';
+          : 'Direct message';
 
     var input = $('message-input');
     var attach = $('attach-button');
     if (input) {
       input.disabled = !!isBlockedDm;
-      input.placeholder = isBlockedDm
-        ? 'This person is blocked.'
-        : isPendingDm
-          ? 'Send a message request…'
-          : 'Write a message or attach files…';
+      input.placeholder = isBlockedDm ? 'This person is blocked.' : 'Write a message or attach files…';
     }
-    if (attach) attach.disabled = !!isBlockedDm || isPendingDm;
+    if (attach) attach.disabled = !!isBlockedDm;
 
     var messages = getHistory(state.active);
     var container = $('messages');
     if (!messages.length) {
-      var title = isBlockedDm ? 'This person is blocked' : isPendingDm ? 'Send a message request' : (isGroup ? 'No messages yet' : 'No direct messages yet');
-      var note = isBlockedDm
-        ? 'Unblock them from Developer settings to chat again.'
-        : isPendingDm
-          ? 'Say hello. They will see your message in Message Requests and can accept it.'
-          : isChannel ? 'Say hi to this channel.' : isRoom ? 'Say hi to the group.' : 'Send the first private message.';
+      var title = isBlockedDm ? 'This person is blocked' : 'No messages yet';
+      var note = isBlockedDm ? 'Unblock them from Developer settings to chat again.' : (isDm ? 'Send the first message.' : 'No messages yet.');
       container.innerHTML = '<div class="empty-state"><div><strong>' + escapeHtml(title) + '</strong><span>' + escapeHtml(note) + '</span></div></div>';
     } else {
       container.innerHTML = messages.map(function (message, index) { return messageHtml(message, messages, index); }).join('');
@@ -2486,8 +2286,7 @@
 
     clearUnread(state.active);
     updateAdminControls();
-    renderMembers();
-  }
+    }
 
   function openConversation(conversation) {
     state.active = conversation;
@@ -2651,12 +2450,6 @@
     var isChannel = !!channelId;
     var isDm = isDmConversation(conversation);
     if (isDm && isBlocked(conversation)) { toast('Unblock this person before messaging them.'); return; }
-    var needsRequest = isDm && !isAccepted(conversation);
-    if (needsRequest && files.length) {
-      toast('Send a message request first. Files can be sent after they accept.');
-      files = [];
-      if (!text) return;
-    }
 
     var replyTo = state.replyTo;
     input.value = '';
@@ -2681,36 +2474,29 @@
         replyTo: replyPayload(replyTo)
       };
 
-      if (needsRequest) {
-        rememberRequest(conversation, record, 'outgoing');
-        sendRequestAction(conversation, 'new', record);
-        renderMessages();
-        toast('Message request sent to ' + (profileFor(conversation).name || 'this member') + '.');
-      } else {
-        addHistory(conversation, record);
-        renderMessages();
+      addHistory(conversation, record);
+      renderMessages();
 
-        var payload = {
-          id: record.id,
-          from: record.from,
-          to: record.to,
-          name: record.name,
-          icon: record.icon,
-          color: record.color,
-          avatar: record.avatar,
-          text: record.text,
-          ts: record.ts,
-          kind: record.kind,
-          channel: channelId,
-          replyTo: replyPayload(replyTo)
-        };
+      var payload = {
+        id: record.id,
+        from: record.from,
+        to: record.to,
+        name: record.name,
+        icon: record.icon,
+        color: record.color,
+        avatar: record.avatar,
+        text: record.text,
+        ts: record.ts,
+        kind: record.kind,
+        channel: channelId,
+        replyTo: replyPayload(replyTo)
+      };
 
-        try {
-          if (isDm) await state.chatAction.send(payload, { target: conversation });
-          else await state.chatAction.send(payload);
-        } catch (error) {
-          toast('Message could not be delivered: ' + (error && error.message ? error.message : String(error)));
-        }
+      try {
+        if (isDm) await state.chatAction.send(payload, { target: conversation });
+        else await state.chatAction.send(payload);
+      } catch (error) {
+        toast('Message could not be delivered: ' + (error && error.message ? error.message : String(error)));
       }
     }
 
@@ -2799,7 +2585,7 @@
       userId: '',
       passwordHash: '',
       autoLogin: profile.autoLogin,
-      temporary: true,
+      temporary: false,
       avatar: profile.avatar || ''
     };
     await setAccountPassword(newAccount, profile.password);
@@ -2820,7 +2606,6 @@
       var account = getAccount(id);
       if (!account) return;
       var currentId = state.account ? state.account.id : null;
-      if (currentId && currentId !== id) deleteTemporaryAccount(currentId, false);
       autoJoin(account).catch(function (error) {
         toast('Could not switch account: ' + (error && error.message ? error.message : String(error)));
       });
@@ -3041,7 +2826,6 @@
     var account = getAccount(id);
     if (!account) return;
     var currentId = state.account ? state.account.id : null;
-    if (currentId && currentId !== id) deleteTemporaryAccount(currentId, false);
     $('admin-modal').hidden = true;
     autoJoin(account).catch(function (error) {
       toast('Could not log in: ' + (error && error.message ? error.message : String(error)));
@@ -3297,6 +3081,7 @@
     setMobileTab('chats');
     startUpdateChecks();
     fillAccountForm(null);
+    if (state.store.accounts.length) showAccountList(); else showAccountForm(null);
 
     $('account-form').addEventListener('submit', function (event) {
       handleAccountFormSubmit(event).catch(function (error) {
@@ -3402,10 +3187,6 @@
     $('request-list').addEventListener('click', handleRequestListClick);
     $('rename-room').addEventListener('click', renameRoom);
     $('rename-chat').addEventListener('click', renameChatTitle);
-    $('member-list').addEventListener('click', function (event) {
-      var button = event.target.closest ? event.target.closest('[data-user]') : null;
-      if (button && button.dataset.user) openConversation(button.dataset.user);
-    });
     $('mobile-back').addEventListener('click', function () { setMobileTab('chats'); });
     Array.prototype.forEach.call(document.querySelectorAll('[data-mobile-tab]'), function (button) {
       button.addEventListener('click', function () { setMobileTab(button.dataset.mobileTab); });
@@ -3510,14 +3291,25 @@
     renderAccountList();
     renderAttachmentTray();
     renderReplyBar();
-    var account = currentOrFirstAccount();
-    if (account && account.passwordHash && account.autoLogin !== false) {
-      autoJoin(account).catch(function (error) {
+    var sessionAccount = getAccount(state.store.sessionAccountId);
+    if (!sessionAccount) {
+      var fallback = getAccount(state.store.activeId) || (state.store.accounts.length === 1 ? state.store.accounts[0] : null);
+      if (fallback) {
+        state.store.sessionAccountId = fallback.id;
+        state.store.activeId = fallback.id;
+        saveStore();
+        sessionAccount = fallback;
+      }
+    }
+    if (sessionAccount && sessionAccount.passwordHash) {
+      autoJoin(sessionAccount).catch(function (error) {
         toast('Auto-join failed: ' + (error && error.message ? error.message : String(error)));
+        showAccountList();
       });
+    } else if (sessionAccount && !sessionAccount.passwordHash) {
+      openPasswordModal(sessionAccount, 'set');
     } else if (state.store.accounts.length) {
       showAccountList();
-      if (account && !account.passwordHash) openPasswordModal(account, 'set');
     } else {
       showAccountForm(null);
     }

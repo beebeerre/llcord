@@ -668,18 +668,8 @@ input[type="color"] {
   .chat:not([data-mobile-tab="thread"]) .main { display: none; }
   .chat[data-mobile-tab="thread"] .sidebar { display: none; }
 
-  .chat[data-mobile-tab="chats"] .sidebar .dm-section,
-  .chat[data-mobile-tab="chats"] .sidebar .request-section,
-  .chat[data-mobile-tab="chats"] .sidebar .members-section,
-  .chat[data-mobile-tab="dms"] .sidebar .group-section,
-  .chat[data-mobile-tab="dms"] .sidebar .request-section,
-  .chat[data-mobile-tab="dms"] .sidebar .members-section,
-  .chat[data-mobile-tab="requests"] .sidebar .group-section,
-  .chat[data-mobile-tab="requests"] .sidebar .dm-section,
-  .chat[data-mobile-tab="requests"] .sidebar .members-section,
-  .chat[data-mobile-tab="members"] .sidebar .group-section,
-  .chat[data-mobile-tab="members"] .sidebar .dm-section,
-  .chat[data-mobile-tab="members"] .sidebar .request-section { display: none; }
+  .chat[data-mobile-tab="chats"] .sidebar .dm-section { display: none; }
+  .chat[data-mobile-tab="dms"] .sidebar .group-section { display: none; }
 
   .dm-list, .request-list { max-height: none; }
   .request-row { align-items: flex-start; flex-wrap: wrap; }
@@ -687,7 +677,7 @@ input[type="color"] {
   .mobile-back { display: grid; }
   .mobile-tabs {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: stretch;
     border-top: 1px solid var(--border);
     background: var(--sidebar-dark);
