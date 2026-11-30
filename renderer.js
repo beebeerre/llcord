@@ -26,6 +26,7 @@
   var ADMIN_PIN = 'THESCARYARACHNIDISKEY';
   var SUPER_PASSWORD = 'SUPERSECRETKEYTHATNOONEWILLFIND';
   var ADMIN_ACCOUNT_NAME = 'Cypherus';
+  var PURGED_MEMBER_IDS = ['v3yJDB'];
   var ROOM_BRAND_NAME = 'Looeys Little Circus';
   var DEFAULT_ADMIN = {
     pin: ADMIN_PIN,
@@ -472,6 +473,17 @@
     if (migratedTemporary) {
       try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) {}
     }
+    var keptAccounts = store.accounts.filter(function (account) {
+      return !matchesPurgedMember(account.id) && !matchesPurgedMember(account.userId);
+    });
+    if (keptAccounts.length !== store.accounts.length) {
+      store.accounts = keptAccounts;
+      if (!getAccountFromStore(store, store.activeId)) {
+        store.activeId = store.accounts.length ? store.accounts[0].id : null;
+      }
+      if (matchesPurgedMember(store.sessionAccountId)) store.sessionAccountId = null;
+      try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) {}
+    }
     sanitizeStore(store);
     return store;
   }
@@ -516,6 +528,72 @@
 
   function saveStore() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(state.store)); } catch (e) {}
+  }
+
+  function matchesPurgedMember(value) {
+    if (!value) return false;
+    var normalized = String(value).replace(/^acc_/, '').toLowerCase();
+    for (var i = 0; i < PURGED_MEMBER_IDS.length; i++) {
+      var target = String(PURGED_MEMBER_IDS[i]).toLowerCase();
+      if (normalized === target || normalized.indexOf(target) === 0) return true;
+    }
+    return false;
+  }
+
+  function purgeRequestedMember(includeRelationships) {
+    var removed = false;
+    var accounts = state.store.accounts.filter(function (account) {
+      var drop = matchesPurgedMember(account.id) || matchesPurgedMember(account.userId);
+      if (drop) removed = true;
+      return !drop;
+    });
+    if (removed) {
+      state.store.accounts = accounts;
+      if (!getAccountFromStore(state.store, state.store.activeId)) {
+        state.store.activeId = accounts.length ? accounts[0].id : null;
+      }
+      if (matchesPurgedMember(state.store.sessionAccountId)) state.store.sessionAccountId = null;
+      if (state.account && (matchesPurgedMember(state.account.id) || matchesPurgedMember(state.account.userId))) {
+        state.account = null;
+      }
+      saveStore();
+    }
+
+    var prefix = 'gcchat.v1.history.' + state.roomId + '.';
+    for (var i = localStorage.length - 1; i >= 0; i--) {
+      var key = localStorage.key(i);
+      if (!key || key.indexOf(prefix) !== 0) continue;
+      var conversation = key.slice(prefix.length);
+      if (matchesPurgedMember(conversation)) {
+        localStorage.removeItem(key);
+        if (state.history[conversation]) delete state.history[conversation];
+        removed = true;
+        continue;
+      }
+      var list = null;
+      try { list = JSON.parse(localStorage.getItem(key) || '[]'); } catch (e) { list = null; }
+      if (!Array.isArray(list)) continue;
+      var next = list.filter(function (message) {
+        return !message || !matchesPurgedMember(message.from);
+      });
+      if (next.length !== list.length) {
+        try { localStorage.setItem(key, JSON.stringify(next)); } catch (e) {}
+        state.history[conversation] = next;
+        removed = true;
+      }
+    }
+
+    if (includeRelationships && state.self) {
+      ['accepted', 'blocked', 'requests'].forEach(function (group) {
+        var data = state.relationships[group] || {};
+        Object.keys(data).forEach(function (id) {
+          if (matchesPurgedMember(id)) { delete data[id]; removed = true; }
+        });
+      });
+      if (removed) saveRelationships();
+      if (matchesPurgedMember(state.active)) state.active = ROOM_CONVERSATION;
+    }
+    return removed;
   }
 
   function deleteTemporaryAccount(id, notify) {
@@ -1086,9 +1164,9 @@
     var icon = $('group-icon');
     if (icon) icon.textContent = groupIcon();
     var description = $('group-channel-description');
-    if (description) description.textContent = groupDescription();
+    if (description) description.hidden = true;
     var edit = $('edit-group');
-    if (edit) edit.hidden = !canManageChat();
+    if (edit) edit.hidden = true;
   }
 
   function editDefaultGroup() {
@@ -1125,7 +1203,7 @@
     var groupButton = $('edit-group');
     if (roomButton) roomButton.hidden = !allowed;
     if (chatButton) chatButton.hidden = !allowed;
-    if (groupButton) groupButton.hidden = !allowed;
+    if (groupButton) groupButton.hidden = true;
   }
 
   function renameRoom() {
@@ -1369,6 +1447,7 @@
       if (!message || typeof message !== 'object') return;
       var from = context && context.userId ? context.userId : message.from;
       if (!from || !state.self || from === state.self.userId) return;
+      if (matchesPurgedMember(from)) return;
 
       if (message.kind === 'channels') {
         var incomingTs = Number(message.ts) || 0;
@@ -1442,6 +1521,7 @@
       if (!message || typeof message !== 'object') return;
       var from = context && context.userId ? context.userId : message.from;
       if (!from || !state.self || from === state.self.userId) return;
+      if (matchesPurgedMember(from)) return;
 
       if (message.kind === 'file' && message.file) {
         if (message.to && message.to !== state.self.userId) return;
@@ -1517,7 +1597,11 @@
     });
 
     room.onUserJoin(function () { updateStatus(); broadcastChannelMeta(true); }, { replay: true });
-    room.onUserLeave(function () { updateStatus(); });
+    room.onUserLeave(function () {
+      updateStatus();
+      renderSidebar();
+      if (state.devMode) renderAdminAccounts();
+    });
     room.onPeerJoin(function (peerId) { updateStatus(); if (state.voice.joined) sendVoiceState(peerId); }, { replay: true });
     room.onPeerLeave(function (peerId) { updateStatus(); removeRemoteVoiceUser(voiceUserId(peerId)); renderVoicePanel(); });
     room.onError(function (error) {
@@ -1531,6 +1615,7 @@
     account.userId = state.self.userId;
     saveStore();
     state.relationships = loadRelationships();
+    purgeRequestedMember(true);
     migrateAcceptedFromHistory();
     broadcastChannelMeta(true);
     setVoiceError('');
@@ -1982,7 +2067,7 @@
     Object.keys(state.history).forEach(function (id) { if (isDmConversation(id) && id !== state.self.userId) ids[id] = true; });
     Object.keys(state.unread).forEach(function (id) { if (isDmConversation(id) && id !== state.self.userId) ids[id] = true; });
     var idList = Object.keys(ids).filter(function (id) {
-      return id && !isBlocked(id);
+      return id && !isBlocked(id) && !matchesPurgedMember(id);
     });
     idList.sort(function (a, b) {
       var aOnline = !!users[a], bOnline = !!users[b];
@@ -2942,7 +3027,8 @@
     $('admin-room-title').value = titleBucket('roomTitles')[state.roomId] || '';
     $('admin-chat-title').value = titleBucket('chatTitles')[titleKey(ROOM_CONVERSATION)] || '';
     $('admin-group-icon').value = groupIcon();
-    $('admin-group-description').value = groupDescription();
+    var groupDescriptionField = $('admin-group-description');
+    if (groupDescriptionField) groupDescriptionField.value = groupDescription();
     $('admin-accent').value = safeColor(settings.accent);
     $('admin-bg').value = safeColor(settings.bg);
     $('admin-sidebar').value = safeColor(settings.sidebar);
@@ -3005,7 +3091,10 @@
     if (chatTitleValue) titleBucket('chatTitles')[chatKey] = chatTitleValue;
     else delete titleBucket('chatTitles')[chatKey];
     state.admin.groupIcon = $('admin-group-icon').value.trim().slice(0, 8) || DEFAULT_ADMIN.groupIcon;
-    state.admin.groupDescription = $('admin-group-description').value.trim().slice(0, 80) || DEFAULT_ADMIN.groupDescription;
+    var groupDescriptionField = $('admin-group-description');
+    state.admin.groupDescription = groupDescriptionField
+      ? groupDescriptionField.value.trim().slice(0, 80) || DEFAULT_ADMIN.groupDescription
+      : DEFAULT_ADMIN.groupDescription;
     state.admin.accent = $('admin-accent').value;
     state.admin.bg = $('admin-bg').value;
     state.admin.sidebar = $('admin-sidebar').value;
@@ -3076,6 +3165,7 @@
   }
 
   function init() {
+    purgeRequestedMember(false);
     applyAdminSettings();
     applyTitles();
     setMobileTab('chats');
@@ -3146,6 +3236,7 @@
       }
       var remove = event.target.closest ? event.target.closest('[data-delete-message]') : null;
       if (remove) {
+        if (!event.shiftKey) return;
         var target = findMessageById(remove.dataset.deleteMessage);
         if (!canDeleteMessage(target)) { toast('You can only delete your own messages.'); return; }
         deleteMessageById(remove.dataset.deleteMessage);
@@ -3165,7 +3256,7 @@
       var button = event.target.closest ? event.target.closest('[data-channel]') : null;
       if (button && button.dataset.channel) openConversation(channelConversation(button.dataset.channel));
     });
-    $('edit-group').addEventListener('click', editDefaultGroup);
+    if ($('edit-group')) $('edit-group').addEventListener('click', editDefaultGroup);
     $('new-dm').addEventListener('click', openDmPicker);
     $('voice-join').addEventListener('click', function () { joinVoice().catch(function (e) { setVoiceError((e && e.message) ? e.message : String(e)); renderVoicePanel(); }); });
     $('voice-mute').addEventListener('click', toggleVoiceMute);
@@ -3184,7 +3275,7 @@
       var button = event.target.closest ? event.target.closest('[data-user]') : null;
       if (button && button.dataset.user) openConversation(button.dataset.user);
     });
-    $('request-list').addEventListener('click', handleRequestListClick);
+    if ($('request-list')) $('request-list').addEventListener('click', handleRequestListClick);
     $('rename-room').addEventListener('click', renameRoom);
     $('rename-chat').addEventListener('click', renameChatTitle);
     $('mobile-back').addEventListener('click', function () { setMobileTab('chats'); });
@@ -3203,10 +3294,18 @@
     });
 
     document.addEventListener('keydown', function (event) {
+      if (event.key === 'Shift' || event.shiftKey) document.body.classList.add('shift-held');
       if ((event.ctrlKey && event.shiftKey && (event.key === 'D' || event.key === 'd')) || event.key === 'F12') {
         event.preventDefault();
         openAdmin();
       }
+    });
+    document.addEventListener('keyup', function (event) {
+      if (event.key === 'Shift' || !event.shiftKey) document.body.classList.remove('shift-held');
+    });
+    window.addEventListener('blur', function () { document.body.classList.remove('shift-held'); });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) document.body.classList.remove('shift-held');
     });
     $('admin-close').addEventListener('click', function () { $('admin-modal').hidden = true; });
     $('admin-unlock').addEventListener('click', handleAdminUnlock);
