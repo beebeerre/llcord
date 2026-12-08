@@ -19,7 +19,7 @@
   var STORE_KEY = 'gcchat.v1.store';
   var LEGACY_PROFILE_KEY = 'gcchat.v1.profile';
   var RELATIONSHIP_PREFIX = 'gcchat.v1.relationships.';
-  var EMOJIS = ['💬', '🐱', '🐶', '🦊', '🐼', '🌙', '⭐', '🔥', '🍕', '🎧', '🎮', '🪐', '🌸', '👾', '🧊', '☕'];
+  var EMOJIS = ['💬', '😀', '😎', '🎮', '🔥', '🌙', '⭐', '🎵', '🐱', '🐶', '🦊', '🐼', '🐸', '💀', '👻', '🤖', '👽'];
   var HISTORY_LIMIT = 400;
   var REQUEST_LIMIT = 20;
   var ADMIN_KEY = 'gcchat.v1.admin';
@@ -733,7 +733,7 @@
       row.innerHTML =
         avatarHtml(account, '') +
         '<span class="account-meta"><strong>' + escapeHtml(account.name || 'Guest') + '</strong>' +
-        '<small>' + (isAdminAccount(account) ? 'Admin · ' : '') + (account.temporary ? 'Temporary · deleted when you leave · ' : 'Saved identity · ') + escapeHtml(String(account.id).replace('acc_', '').slice(0, 8)) + '</small></span>' +
+        '<small>' + (isAdminAccount(account) ? 'Admin - ' : '') + (account.temporary ? 'Temporary - deleted when you leave - ' : 'Saved identity - ') + escapeHtml(String(account.id).replace('acc_', '').slice(0, 8)) + '</small></span>' +
         '<span class="account-actions">' +
           '<button class="button primary small" type="button" data-account-action="join" data-account-id="' + escapeHtml(account.id) + '">Log in</button>' +
           '<button class="button ghost small" type="button" data-account-action="edit" data-account-id="' + escapeHtml(account.id) + '">Edit</button>' +
@@ -1624,7 +1624,7 @@
     $('self-name').textContent = account.name;
     $('self-avatar').innerHTML = account.avatar ? '<img src="' + account.avatar + '" alt="">' : escapeHtml(account.icon);
     $('self-avatar').style.setProperty('--avatar-color', account.color);
-    $('self-id').textContent = state.self.userId.slice(0, 12) + '…';
+    $('self-id').textContent = state.self.userId.slice(0, 12) + '...';
 
     $('setup').hidden = true;
     $('chat').hidden = false;
@@ -1636,8 +1636,10 @@
 
   async function leaveRoom(options) {
     if (!state.room) return;
+    options = options || {};
+    var preserveSession = !!options.preserveSession;
+    var preserveTemporary = !!options.preserveTemporary;
     var leavingAccountId = state.account ? state.account.id : null;
-    var preserveTemporary = !!(options && options.preserveTemporary);
     var room = state.room;
     state.room = null;
     state.profileState = null;
@@ -1652,14 +1654,16 @@
     try { await room.leave(); } catch (e) {}
 
     if (!preserveSession) { state.store.sessionAccountId = null; saveStore(); }
-    var deleted = false;
+    if (!preserveTemporary && leavingAccountId) deleteTemporaryAccount(leavingAccountId, false);
 
     $('chat').hidden = true;
     $('setup').hidden = false;
     $('message-input').value = '';
+    $('connection-status').textContent = 'Offline';
+    $('connection-status').className = 'status offline';
     if (state.store.accounts.length) showAccountList(); else showAccountForm(null);
     updateAdminControls();
-
+    renderVoicePanel();
   }
 
   function updateStatus() {
@@ -1672,7 +1676,7 @@
     var peers = Object.keys(state.room.getPeers()).length;
     $('connection-status').textContent = peers > 0
       ? peers + (peers === 1 ? ' peer online' : ' peers online')
-      : 'Waiting for peers…';
+      : 'Waiting for peers...';
     $('connection-status').className = 'status ' + (peers > 0 ? 'online' : 'offline');
   }
 
@@ -2515,7 +2519,7 @@
       chip.innerHTML =
         '<span>📎</span><strong>' + escapeHtml(file.name || 'file') + '</strong>' +
         '<small>' + escapeHtml(formatBytes(file.size)) + '</small>' +
-        '<button type="button" data-index="' + index + '" aria-label="Remove attachment">×</button>';
+        '<button type="button" data-index="' + index + '" aria-label="Remove attachment">x</button>';
       tray.appendChild(chip);
     });
     tray.hidden = state.pendingFiles.length === 0;
