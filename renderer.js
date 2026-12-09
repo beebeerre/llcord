@@ -16,10 +16,11 @@
   var ROOM_PASSWORD = CONFIG.password || 'KtX59mu7cbz_Ni1myePxcE7175ArrHGp';
   var LEGACY_ROOM_ID = 'cypherus-LLC';
   var ROOM_CONVERSATION = '__room__';
+  var WEB_CHAT_CONVERSATION = '__webchat__';
   var STORE_KEY = 'gcchat.v1.store';
   var LEGACY_PROFILE_KEY = 'gcchat.v1.profile';
   var RELATIONSHIP_PREFIX = 'gcchat.v1.relationships.';
-  var EMOJIS = ['💬', '😀', '😎', '🎮', '🔥', '🌙', '⭐', '🎵', '🐱', '🐶', '🦊', '🐼', '🐸', '💀', '👻', '🤖', '👽'];
+  var EMOJIS = ['💬','😀','😎','🎮','🔥','🌙','⭐','🎵','🐱','🐶','🦊','🐼','🐸','💀','👻','🤖','👽'];
   var HISTORY_LIMIT = 400;
   var REQUEST_LIMIT = 20;
   var ADMIN_KEY = 'gcchat.v1.admin';
@@ -36,7 +37,7 @@
     roomTitles: {},
     chatTitles: {},
     groupIcon: '🎪',
-    groupDescription: 'Main group chat · everyone in the room',
+    groupDescription: 'Main group chat - everyone in the room',
     categories: [],
     channelSyncTs: 0,
     accent: '#23a55a',
@@ -84,7 +85,7 @@
     password: ROOM_PASSWORD,
     account: null,
     active: ROOM_CONVERSATION,
-    selectedEmoji: '💬',
+    selectedEmoji: '🙂',
     pendingAvatar: '',
     history: {},
     unread: {},
@@ -287,8 +288,59 @@
     return '<span class="' + className + '" style="--avatar-color:' + color + '">' + escapeHtml(icon) + '</span>';
   }
 
+  function escapeRegExp(value) {
+    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
   function formatText(value) {
-    return escapeHtml(value).replace(/\r?\n/g, '<br>');
+    var html = escapeHtml(value).replace(/\r?\n/g, '<br>');
+    // highlight mention of current user
+    if (state.account && state.account.name) {
+      var name = String(state.account.name).trim();
+      if (name) {
+        var re = new RegExp('(^|[\\s(])@(' + escapeRegExp(name) + ')(?=$|[\\s.,!?:;)])', 'ig');
+        html = html.replace(re, function (_m, pre, mention) { return pre + '<span class="mention">@' + mention + '</span>'; });
+      }
+    }
+    // generic @mentions
+    html = html.replace(/(^|[\s(>])@([A-Za-z0-9_]{2,32})(?=$|[\s.,!?:;)<])/g, function (m, pre, handle) {
+      return pre + '<span class="mention">@' + handle + '</span>';
+    });
+    return html;
+  }
+
+  function messageMentionsMe(text) {
+    if (!state.account || !state.account.name) return false;
+    var name = String(state.account.name).trim();
+    if (!name) return false;
+    var re = new RegExp('(^|[\\s(])@' + escapeRegExp(name) + '(?=$|[\\s.,!?:;)])', 'i');
+    return re.test(String(text || ''));
+  }
+
+  function playPingSound() {
+    try {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      var ctx = playPingSound._ctx || new Ctx();
+      playPingSound._ctx = ctx;
+      if (ctx.state === 'suspended') ctx.resume().catch(function () {});
+      var now = ctx.currentTime;
+      function tone(freq, start, dur, gain) {
+        var osc = ctx.createOscillator();
+        var g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + start);
+        g.gain.setValueAtTime(0.0001, now + start);
+        g.gain.exponentialRampToValueAtTime(gain, now + start + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(now + start);
+        osc.stop(now + start + dur + 0.02);
+      }
+      tone(880, 0, 0.16, 0.2);
+      tone(1320, 0.08, 0.24, 0.16);
+    } catch (e) {}
   }
 
   function formatTime(ts) {
@@ -636,7 +688,7 @@
     var custom = $('custom-icon').value.trim();
     return {
       name: $('display-name').value.trim().slice(0, 32) || 'Guest',
-      icon: (custom || state.selectedEmoji || '💬').slice(0, 8),
+      icon: (custom || state.selectedEmoji || '🙂').slice(0, 8),
       color: safeColor($('accent').value),
       avatar: state.pendingAvatar || '',
       password: $('account-password').value,
@@ -675,7 +727,7 @@
 
   function updateAvatarPreview() {
     var custom = $('custom-icon').value.trim();
-    var icon = custom || state.selectedEmoji || '💬';
+      var icon = custom || state.selectedEmoji || '🙂';
     var preview = $('avatar-preview');
     preview.style.setProperty('--avatar-color', safeColor($('accent').value));
     if (state.pendingAvatar) preview.innerHTML = '<img src="' + state.pendingAvatar + '" alt="">';
@@ -773,7 +825,7 @@
 
   async function checkForUpdate(manual) {
     try {
-      var url = UPDATE_URL + (UPDATE_URL.indexOf('?') === -1 ? '?' : '&') + 't=' + Date.now();
+      var url = UPDATE_URL + (UPDATE_URL.indexOf('↩') === -1 ? '↩' : '&') + 't=' + Date.now();
       var res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) { if (manual) toast('Could not check for updates.'); return; }
       var data = await res.json();
@@ -928,7 +980,7 @@
   }
 
   function isDmConversation(conversation) {
-    return !!conversation && conversation !== ROOM_CONVERSATION && !isChannelConversation(conversation);
+    return !!conversation && conversation !== ROOM_CONVERSATION && !isChannelConversation(conversation) && !isWebChatConversation(conversation);
   }
 
   function isAccepted(userId) {
@@ -1110,6 +1162,7 @@
 
   function channelConversation(id) { return 'channel_' + String(id || ''); }
   function isChannelConversation(conversation) { return typeof conversation === 'string' && conversation.indexOf('channel_') === 0; }
+  function isWebChatConversation(conversation) { return conversation === '__webchat__'; }
   function conversationChannelId(conversation) { return isChannelConversation(conversation) ? conversation.slice('channel_'.length) : ''; }
 
   function findChannel(channelId) {
@@ -1180,6 +1233,7 @@
     var custom = titleBucket('chatTitles')[titleKey(conversation)];
     if (custom) return custom;
     if (conversation === ROOM_CONVERSATION) return 'Room chat';
+    if (isWebChatConversation(conversation)) return 'Web chat';
     var channelId = conversationChannelId(conversation);
     if (channelId) return '#' + channelName(channelId);
     var profile = profileFor(conversation);
@@ -1441,6 +1495,13 @@
 
     profileState.onChange(function () {
       renderMessages();
+      renderSidebar();
+      if ($('dm-modal') && !$('dm-modal').hidden) renderDmPicker(($('dm-search') && $('dm-search').value) || '');
+      if (state.active && isDmConversation(state.active)) {
+        var profile = profileFor(state.active);
+        $('chat-title').textContent = profile.name || 'Direct message';
+        $('chat-avatar').innerHTML = avatarHtml(profile, 'small');
+      }
     });
 
     chatAction.onMessage(function (message, context) {
@@ -1485,11 +1546,12 @@
         avatar: typeof message.avatar === 'string' && /^data:image\//.test(message.avatar) ? message.avatar.slice(0, 60000) : '',
         text: text,
         ts: Number(message.ts) || Date.now(),
-        kind: message.kind === 'dm' ? 'dm' : (channelId ? 'channel' : 'room'),
+        kind: message.kind === 'dm' ? 'dm' : (message.kind === 'webchat' ? 'webchat' : (channelId ? 'channel' : 'room')),
         channel: channelId,
         replyTo: parseReplyTo(message.replyTo)
       };
 
+      var mentioned = messageMentionsMe(record.text);
       if (record.kind === 'dm') {
         if (record.to !== state.self.userId) return;
         if (isBlocked(from)) return;
@@ -1499,14 +1561,23 @@
             markUnread(from);
             toast(record.name + ' sent you a direct message');
           }
+          if (mentioned) {
+            playPingSound();
+            toast(record.name + ' mentioned you');
+          }
         }
       } else {
-        var conversation = record.kind === 'channel' ? channelConversation(record.channel) : ROOM_CONVERSATION;
+        var conversation = record.kind === 'channel' ? channelConversation(record.channel) : (record.kind === 'webchat' ? '__webchat__' : ROOM_CONVERSATION);
         if (addHistory(conversation, record)) {
           if (state.active === conversation) renderMessages();
           else {
             markUnread(conversation);
             if (record.kind === 'channel') toast(record.name + ' sent a message in #' + channelName(record.channel));
+            if (record.kind === 'webchat') toast(record.name + ' sent a message in Web chat');
+          }
+          if (mentioned) {
+            playPingSound();
+            toast(record.name + ' mentioned you');
           }
         }
       }
@@ -1596,13 +1667,13 @@
       applyFileMessage(message, record);
     });
 
-    room.onUserJoin(function () { updateStatus(); broadcastChannelMeta(true); }, { replay: true });
+    room.onUserJoin(function () { updateStatus(); renderSidebar(); broadcastChannelMeta(true); }, { replay: true });
     room.onUserLeave(function () {
       updateStatus();
       renderSidebar();
       if (state.devMode) renderAdminAccounts();
     });
-    room.onPeerJoin(function (peerId) { updateStatus(); if (state.voice.joined) sendVoiceState(peerId); }, { replay: true });
+    room.onPeerJoin(function (peerId) { updateStatus(); renderSidebar(); if (state.voice.joined) sendVoiceState(peerId); }, { replay: true });
     room.onPeerLeave(function (peerId) { updateStatus(); removeRemoteVoiceUser(voiceUserId(peerId)); renderVoicePanel(); });
     room.onError(function (error) {
       var code = error && error.code ? error.code + ': ' : '';
@@ -1684,6 +1755,27 @@
     if (!state.room) return peerId;
     try { if (state.room.getPeerUserId) return state.room.getPeerUserId(peerId) || peerId; } catch (e) {}
     return peerId;
+  }
+
+  function peerIdsForUser(userId) {
+    if (!state.room || !userId) return [];
+    try {
+      if (state.room.getUsers) {
+        var users = state.room.getUsers() || {};
+        var info = users[userId];
+        if (info && Array.isArray(info.peerIds)) return info.peerIds.slice();
+      }
+    } catch (e) {}
+    var out = [];
+    try {
+      if (state.room.getPeers) {
+        var peers = state.room.getPeers() || {};
+        Object.keys(peers).forEach(function (peerId) {
+          if (voiceUserId(peerId) === userId) out.push(peerId);
+        });
+      }
+    } catch (e2) {}
+    return out;
   }
 
   function setVoiceError(message) {
@@ -2071,7 +2163,16 @@
     Object.keys(state.history).forEach(function (id) { if (isDmConversation(id) && id !== state.self.userId) ids[id] = true; });
     Object.keys(state.unread).forEach(function (id) { if (isDmConversation(id) && id !== state.self.userId) ids[id] = true; });
     var idList = Object.keys(ids).filter(function (id) {
-      return id && !isBlocked(id) && !matchesPurgedMember(id);
+      if (!id || isBlocked(id) || matchesPurgedMember(id)) return false;
+      var profile = profileFor(id);
+      var name = String((profile && profile.name) || '').trim();
+      var hasHistory = getHistory(id).length > 0;
+      var hasUnread = !!state.unread[id];
+      var isKnown = !!(state.relationships.accepted[id] || state.relationships.requests[id] || state.relationships.blocked[id]);
+      var isOnline = !!(state.room && state.room.getUsers && state.room.getUsers()[id]);
+      if (!name) return false;
+      if (!hasHistory && !hasUnread && !isKnown && /^Member\s+[A-Za-z0-9_-]+$/.test(name) && !isOnline) return false;
+      return true;
     });
     idList.sort(function (a, b) {
       var aOnline = !!users[a], bOnline = !!users[b];
@@ -2164,19 +2265,48 @@
     });
   }
 
+  function isHiddenWebChannel(channel) {
+    return !!channel && /^web-?channel$/i.test(String(channel.name || '').trim());
+  }
+
+  function ensureWebChannel() {
+    var cats = channelList();
+    for (var i = 0; i < cats.length; i++) {
+      var channels = cats[i].channels || [];
+      for (var j = 0; j < channels.length; j++) {
+        if (isHiddenWebChannel(channels[j])) return channels[j];
+      }
+    }
+    var category = cats[0];
+    if (!category) {
+      category = { id: 'cat_web_internal', name: 'System', channels: [] };
+      cats.push(category);
+      state.admin.categories = cats;
+    }
+    category.channels = category.channels || [];
+    var ch = { id: 'chan_web_internal', name: 'web-channel' };
+    category.channels.push(ch);
+    return ch;
+  }
+
+  function isWebClient() { return true; }
+  function openWebChat() { openConversation('__webchat__'); }
+
   function renderSidebar() {
     var list = $('channel-list');
     if (!list) return;
     applyGroupSettings();
     list.innerHTML = '';
     channelList().forEach(function (category) {
+      var visibleChannels = (category.channels || []).filter(function (channel) { return !isHiddenWebChannel(channel); });
+      if (!visibleChannels.length) return;
       var block = document.createElement('div');
       block.className = 'category-block';
       var label = document.createElement('div');
       label.className = 'category-label';
       label.textContent = category.name || 'Category';
       block.appendChild(label);
-      (category.channels || []).forEach(function (channel) {
+      visibleChannels.forEach(function (channel) {
         var key = channelConversation(channel.id);
         var unread = state.unread[key] || 0;
         var button = document.createElement('button');
@@ -2341,17 +2471,20 @@
 
     var isRoom = state.active === ROOM_CONVERSATION;
     var isChannel = isChannelConversation(state.active);
+    var isWebChat = isWebChatConversation(state.active);
     var isDm = isDmConversation(state.active);
-    var isGroup = isRoom || isChannel;
+    var isGroup = isRoom || isChannel || isWebChat;
     var profile = isGroup ? null : profileFor(state.active);
     var isBlockedDm = isDm && isBlocked(state.active);
     $('conversation-title').textContent = chatTitle(state.active);
     $('conversation-subtitle').textContent = isChannel
       ? ''
+      : isWebChat
+        ? 'Private web-only chat'
       : isRoom
         ? ''
         : isBlockedDm
-          ? 'Blocked · messages are ignored'
+          ? 'Blocked - messages are ignored'
           : 'Direct message';
 
     var input = $('message-input');
@@ -2388,9 +2521,49 @@
 
   var FILE_CHUNK_BYTES = 512 * 1024;
 
-  function sendFileAction(payload, target) {
-    if (!state.fileAction) return Promise.reject(new Error('File channel is not ready'));
-    if (target) return state.fileAction.send(payload, { target: target });
+  async function sendChatToUser(userId, payload) {
+    if (!state.chatAction) throw new Error('Chat channel is not ready');
+    var peerIds = peerIdsForUser(userId);
+    if (peerIds.length) {
+      var sent = 0;
+      var lastErr = null;
+      for (var i = 0; i < peerIds.length; i++) {
+        try { await state.chatAction.send(payload, { target: peerIds[i] }); sent++; }
+        catch (e) { lastErr = e; }
+      }
+      if (sent > 0) return;
+      if (lastErr) throw lastErr;
+    }
+    // No mapped live peer ID; try userId target. If recipient is offline, keep local-only message.
+    try { return await state.chatAction.send(payload, { target: userId }); }
+    catch (e) {
+      var online = !!(state.room && state.room.getUsers && state.room.getUsers()[userId]);
+      if (online) throw e;
+      return;
+    }
+  }
+
+  async function sendFileAction(payload, target) {
+    if (!state.fileAction) throw new Error('File channel is not ready');
+    if (target) {
+      var peerIds = peerIdsForUser(target);
+      if (peerIds.length) {
+        var sent = 0;
+        var lastErr = null;
+        for (var i = 0; i < peerIds.length; i++) {
+          try { await state.fileAction.send(payload, { target: peerIds[i] }); sent++; }
+          catch (e) { lastErr = e; }
+        }
+        if (sent > 0) return;
+        if (lastErr) throw lastErr;
+      }
+      try { return await state.fileAction.send(payload, { target: target }); }
+      catch (e) {
+        var online = !!(state.room && state.room.getUsers && state.room.getUsers()[target]);
+        if (online) throw e;
+        return;
+      }
+    }
     return state.fileAction.send(payload);
   }
 
@@ -2538,6 +2711,7 @@
     var channelId = conversationChannelId(conversation);
     var isChannel = !!channelId;
     var isDm = isDmConversation(conversation);
+    var isWebChat = isWebChatConversation(conversation);
     if (isDm && isBlocked(conversation)) { toast('Unblock this person before messaging them.'); return; }
 
     var replyTo = state.replyTo;
@@ -2558,7 +2732,7 @@
         avatar: state.account.avatar || '',
         text: text.slice(0, 4000),
         ts: Date.now(),
-        kind: isDm ? 'dm' : (isChannel ? 'channel' : 'room'),
+        kind: isDm ? 'dm' : (isChannel ? 'channel' : (isWebChatConversation(conversation) ? 'webchat' : 'room')),
         channel: channelId,
         replyTo: replyPayload(replyTo)
       };
@@ -2582,7 +2756,7 @@
       };
 
       try {
-        if (isDm) await state.chatAction.send(payload, { target: conversation });
+        if (isDm) await sendChatToUser(conversation, payload);
         else await state.chatAction.send(payload);
       } catch (error) {
         toast('Message could not be delivered: ' + (error && error.message ? error.message : String(error)));
@@ -2732,6 +2906,7 @@
       list.appendChild(categoryRow);
 
       (category.channels || []).forEach(function (channel) {
+        if (isHiddenWebChannel(channel)) return;
         var channelRow = document.createElement('div');
         channelRow.className = 'admin-account-row channel-admin-row-item';
         channelRow.innerHTML =
@@ -2811,7 +2986,7 @@
     }
     if (index < 0) return;
     var channel = category.channels[index];
-    if (!window.confirm('Delete channel #' + (channel.name || 'channel') + '?')) return;
+    if (!window.confirm('Delete channel #' + (channel.name || 'channel') + '↩')) return;
     category.channels.splice(index, 1);
     var key = channelConversation(channel.id);
     delete state.unread[key];
@@ -3262,6 +3437,8 @@
     });
     if ($('edit-group')) $('edit-group').addEventListener('click', editDefaultGroup);
     $('new-dm').addEventListener('click', openDmPicker);
+    var webChatOpen = $('web-chat-open');
+    if (webChatOpen) webChatOpen.addEventListener('click', openWebChat);
     $('voice-join').addEventListener('click', function () { joinVoice().catch(function (e) { setVoiceError((e && e.message) ? e.message : String(e)); renderVoicePanel(); }); });
     $('voice-mute').addEventListener('click', toggleVoiceMute);
     $('voice-deafen').addEventListener('click', toggleVoiceDeafen);
@@ -3489,3 +3666,4 @@
 
   init();
 })();
+

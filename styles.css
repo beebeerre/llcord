@@ -728,3 +728,6 @@ body.shift-held .msg-delete:focus-visible { opacity: 1; visibility: visible; poi
   .admin-modal { padding: 14px; }
   .admin-card { max-height: 100%; }
 }
+
+.mention{color:#7dd3fc;background:rgba(125,211,252,.12);border-radius:4px;padding:0 3px;font-weight:700;}
+
