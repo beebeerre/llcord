@@ -261,6 +261,8 @@ input[type="color"] {
 .link-button:hover { color: #fff; text-decoration: underline; }
 .section-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .section-label-row .section-label { padding-bottom: 8px; }
+.section-actions { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.section-actions .section-action { margin-bottom: 0; }
 .section-action {
   width: 24px;
   height: 24px;

@@ -825,7 +825,8 @@
 
   async function checkForUpdate(manual) {
     try {
-      var url = UPDATE_URL + (UPDATE_URL.indexOf('↩') === -1 ? '↩' : '&') + 't=' + Date.now();
+      var join = UPDATE_URL.indexOf('?') === -1 ? '?' : '&';
+      var url = UPDATE_URL + join + 't=' + Date.now();
       var res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) { if (manual) toast('Could not check for updates.'); return; }
       var data = await res.json();
