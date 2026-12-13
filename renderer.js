@@ -18,6 +18,8 @@
   var ROOM_CONVERSATION = '__room__';
   var WEB_CHAT_CONVERSATION = '__webchat__';
   var STORE_KEY = 'gcchat.v1.store';
+  var PEOPLE_PREFIX = 'gcchat.v1.people.';
+  var OUTBOX_KEY = 'gcchat.v1.outbox';
   var LEGACY_PROFILE_KEY = 'gcchat.v1.profile';
   var RELATIONSHIP_PREFIX = 'gcchat.v1.relationships.';
   var EMOJIS = ['💬','😀','😎','🎮','🔥','🌙','⭐','🎵','🐱','🐶','🦊','🐼','🐸','💀','👻','🤖','👽'];
@@ -89,6 +91,8 @@
     pendingAvatar: '',
     history: {},
     unread: {},
+    people: {},
+    outbox: [],
     relationships: emptyRelationships(),
     mobileTab: 'chats',
     store: loadStore(),
@@ -1490,6 +1494,8 @@
     state.voiceAction = voiceAction;
     state.roomId = roomId;
     state.password = password;
+    loadPeople();
+    loadOutbox();
     state.active = ROOM_CONVERSATION;
     state.history = {};
     state.unread = {};
@@ -1497,6 +1503,7 @@
     profileState.onChange(function () {
       renderMessages();
       renderSidebar();
+      rememberPeople();
       if ($('dm-modal') && !$('dm-modal').hidden) renderDmPicker(($('dm-search') && $('dm-search').value) || '');
       if (state.active && isDmConversation(state.active)) {
         var profile = profileFor(state.active);
@@ -1668,13 +1675,13 @@
       applyFileMessage(message, record);
     });
 
-    room.onUserJoin(function () { updateStatus(); renderSidebar(); broadcastChannelMeta(true); }, { replay: true });
+    room.onUserJoin(function () { updateStatus(); renderSidebar(); rememberPeople(); broadcastChannelMeta(true); flushOutbox().catch(function () {}); }, { replay: true });
     room.onUserLeave(function () {
       updateStatus();
       renderSidebar();
       if (state.devMode) renderAdminAccounts();
     });
-    room.onPeerJoin(function (peerId) { updateStatus(); renderSidebar(); if (state.voice.joined) sendVoiceState(peerId); }, { replay: true });
+    room.onPeerJoin(function (peerId) { updateStatus(); renderSidebar(); rememberPeople(); flushOutbox().catch(function () {}); if (state.voice.joined) sendVoiceState(peerId); }, { replay: true });
     room.onPeerLeave(function (peerId) { updateStatus(); removeRemoteVoiceUser(voiceUserId(peerId)); renderVoicePanel(); });
     room.onError(function (error) {
       var code = error && error.code ? error.code + ': ' : '';
@@ -1693,6 +1700,7 @@
     setVoiceError('');
 
     applyTitles();
+    rememberPeople();
     $('self-name').textContent = account.name;
     $('self-avatar').innerHTML = account.avatar ? '<img src="' + account.avatar + '" alt="">' : escapeHtml(account.icon);
     $('self-avatar').style.setProperty('--avatar-color', account.color);
@@ -1703,6 +1711,7 @@
     openConversation(ROOM_CONVERSATION);
     updateStatus();
     renderVoicePanel();
+    flushOutbox().catch(function () {});
     $('message-input').focus();
   }
 
@@ -2099,6 +2108,44 @@
     return profileFromHistory(userId) || { name: 'Member ' + String(userId || '').slice(0, 6), icon: '👤', color: '#747f8d', avatar: '' };
   }
 
+  function peopleKey() {
+    return PEOPLE_PREFIX + String(state.roomId || ROOM_ID);
+  }
+
+  function loadPeople() {
+    try {
+      var parsed = JSON.parse(localStorage.getItem(peopleKey()) || '{}');
+      state.people = parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (e) {
+      state.people = {};
+    }
+  }
+
+  function savePeople() {
+    try { localStorage.setItem(peopleKey(), JSON.stringify(state.people)); } catch (e) {}
+  }
+
+  function rememberPeople() {
+    if (!state.room || !state.self) return;
+    var users = {};
+    try { users = state.room.getUsers() || {}; } catch (e) { return; }
+    var changed = false;
+    Object.keys(users).forEach(function (id) {
+      if (!id || id === state.self.userId || matchesPurgedMember(id)) return;
+      var profile = profileFor(id);
+      var name = String(profile.name || '').trim();
+      if (!name || /^Web [A-Z]$/.test(name) || isCypherusName(name)) return;
+      var color = safeColor(profile.color);
+      var icon = profile.icon || '👤';
+      var avatar = profile.avatar || '';
+      var previous = state.people[id];
+      if (previous && previous.name === name && previous.icon === icon && previous.color === color && previous.avatar === avatar) return;
+      state.people[id] = { name: name, icon: icon, color: color, avatar: avatar, ts: Date.now() };
+      changed = true;
+    });
+    if (changed) savePeople();
+  }
+
   function knownOfflineUsers() {
     var online = {};
     if (state.room && state.room.getUsers) {
@@ -2130,6 +2177,18 @@
     }
     Object.keys(state.history).forEach(function (conversation) {
       (state.history[conversation] || []).forEach(consider);
+    });
+    Object.keys(state.people || {}).forEach(function (id) {
+      if (online[id] || found[id]) return;
+      var rec = state.people[id];
+      if (!rec || !rec.name || isCypherusName(rec.name)) return;
+      found[id] = {
+        id: id,
+        name: rec.name,
+        icon: rec.icon || '👤',
+        color: safeColor(rec.color),
+        avatar: rec.avatar || ''
+      };
     });
     return Object.keys(found).map(function (id) { return found[id]; });
   }
@@ -2537,6 +2596,52 @@
 
   var FILE_CHUNK_BYTES = 512 * 1024;
 
+  function loadOutbox() {
+    try {
+      var parsed = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]');
+      state.outbox = Array.isArray(parsed) ? parsed.filter(function (item) {
+        return item && typeof item.to === 'string' && item.payload && typeof item.payload === 'object';
+      }) : [];
+    } catch (e) {
+      state.outbox = [];
+    }
+  }
+
+  function saveOutbox() {
+    try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(state.outbox.slice(-200))); } catch (e) {}
+  }
+
+  function queueOutbox(to, payload) {
+    var accountId = state.account ? state.account.id : '';
+    state.outbox = state.outbox.filter(function (item) {
+      return !(item.accountId === accountId && item.payload && payload && item.payload.id === payload.id);
+    });
+    state.outbox.push({ accountId: accountId, to: to, payload: payload, ts: Date.now() });
+    saveOutbox();
+  }
+
+  async function flushOutbox() {
+    if (!state.room || !state.chatAction || !state.self || !state.account || !state.outbox.length) return;
+    var accountId = state.account.id;
+    var users = {};
+    try { users = state.room.getUsers() || {}; } catch (e) { return; }
+    var remaining = [];
+    var delivered = 0;
+    for (var i = 0; i < state.outbox.length; i++) {
+      var item = state.outbox[i];
+      if (!item || item.accountId !== accountId) { remaining.push(item); continue; }
+      if (!users[item.to] || isBlocked(item.to)) { remaining.push(item); continue; }
+      try { await sendChatToUser(item.to, item.payload); delivered++; }
+      catch (e) { remaining.push(item); }
+    }
+    state.outbox = remaining;
+    saveOutbox();
+    if (delivered) {
+      toast(delivered === 1 ? 'Pending message delivered' : delivered + ' pending messages delivered');
+      renderSidebar();
+    }
+  }
+
   async function sendChatToUser(userId, payload) {
     if (!state.chatAction) throw new Error('Chat channel is not ready');
     var peerIds = peerIdsForUser(userId);
@@ -2547,16 +2652,17 @@
         try { await state.chatAction.send(payload, { target: peerIds[i] }); sent++; }
         catch (e) { lastErr = e; }
       }
-      if (sent > 0) return;
+      if (sent > 0) return true;
       if (lastErr) throw lastErr;
     }
     // No mapped live peer ID; try userId target. If recipient is offline, keep local-only message.
-    try { return await state.chatAction.send(payload, { target: userId }); }
+    var online = !!(state.room && state.room.getUsers && state.room.getUsers()[userId]);
+    try { await state.chatAction.send(payload, { target: userId }); }
     catch (e) {
-      var online = !!(state.room && state.room.getUsers && state.room.getUsers()[userId]);
       if (online) throw e;
-      return;
+      return false;
     }
+    return online;
   }
 
   async function sendFileAction(payload, target) {
@@ -2772,10 +2878,23 @@
       };
 
       try {
-        if (isDm) await sendChatToUser(conversation, payload);
-        else await state.chatAction.send(payload);
+        if (isDm) {
+          var delivered = await sendChatToUser(conversation, payload);
+          if (!delivered) {
+            queueOutbox(conversation, payload);
+            var offlineName = profileFor(conversation).name || 'them';
+            toast('Saved for ' + offlineName + ' - it will send when they are online.');
+          }
+        } else {
+          await state.chatAction.send(payload);
+        }
       } catch (error) {
-        toast('Message could not be delivered: ' + (error && error.message ? error.message : String(error)));
+        if (isDm) {
+          queueOutbox(conversation, payload);
+          toast('Saved - it will send when they are online.');
+        } else {
+          toast('Message could not be delivered: ' + (error && error.message ? error.message : String(error)));
+        }
       }
     }
 
@@ -3452,9 +3571,6 @@
       if (button && button.dataset.channel) openConversation(channelConversation(button.dataset.channel));
     });
     if ($('edit-group')) $('edit-group').addEventListener('click', editDefaultGroup);
-    $('new-dm').addEventListener('click', openDmPicker);
-    var webChatOpen = $('web-chat-open');
-    if (webChatOpen) webChatOpen.addEventListener('click', openWebChat);
     $('voice-join').addEventListener('click', function () { joinVoice().catch(function (e) { setVoiceError((e && e.message) ? e.message : String(e)); renderVoicePanel(); }); });
     $('voice-mute').addEventListener('click', toggleVoiceMute);
     $('voice-deafen').addEventListener('click', toggleVoiceDeafen);
