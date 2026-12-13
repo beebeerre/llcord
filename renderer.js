@@ -93,6 +93,7 @@
     unread: {},
     people: {},
     outbox: [],
+    flushingOutbox: false,
     relationships: emptyRelationships(),
     mobileTab: 'chats',
     store: loadStore(),
@@ -616,6 +617,10 @@
     }
 
     var prefix = 'gcchat.v1.history.' + state.roomId + '.';
+    Object.keys(state.people || {}).forEach(function (id) {
+      if (matchesPurgedMember(id)) { delete state.people[id]; removed = true; }
+    });
+    if (removed) savePeople();
     for (var i = localStorage.length - 1; i >= 0; i--) {
       var key = localStorage.key(i);
       if (!key || key.indexOf(prefix) !== 0) continue;
@@ -665,6 +670,7 @@
     saveStore();
     if (userId) {
       try { localStorage.removeItem(RELATIONSHIP_PREFIX + state.roomId + '.' + userId); } catch (e) {}
+      if (state.people && state.people[userId]) { delete state.people[userId]; savePeople(); }
     }
     if (notify !== false) toast('Temporary account deleted.');
     return true;
@@ -2105,6 +2111,15 @@
     }
     var relationshipProfile = profileFromRelationship(userId);
     if (relationshipProfile) return relationshipProfile;
+    var remembered = state.people && state.people[userId];
+    if (remembered && remembered.name) {
+      return normalizeProfile({
+        name: remembered.name,
+        icon: remembered.icon || '👤',
+        color: remembered.color || '#747f8d',
+        avatar: remembered.avatar || ''
+      });
+    }
     return profileFromHistory(userId) || { name: 'Member ' + String(userId || '').slice(0, 6), icon: '👤', color: '#747f8d', avatar: '' };
   }
 
@@ -2194,14 +2209,10 @@
   }
 
   function renderMembers() {
-  var roomUnread = state.unread[ROOM_CONVERSATION] || 0;
-  var badge = room-unread;
-  if (badge) { badge.textContent = String(roomUnread); badge.hidden = !roomUnread; }
-  var roomBtn = room-channel;
-  if (roomBtn) roomBtn.classList.toggle('active', state.active === ROOM_CONVERSATION);
-  renderSidebar();
-  if (state.devMode) renderAdminAccounts();
-}
+    renderDmList();
+    renderSidebar();
+    if (state.devMode) renderAdminAccounts();
+  }
 
   function lastMessagePreview(userId) {
     var list = getHistory(userId);
@@ -2621,10 +2632,12 @@
   }
 
   async function flushOutbox() {
+    if (state.flushingOutbox) return;
     if (!state.room || !state.chatAction || !state.self || !state.account || !state.outbox.length) return;
+    state.flushingOutbox = true;
     var accountId = state.account.id;
     var users = {};
-    try { users = state.room.getUsers() || {}; } catch (e) { return; }
+    try { users = state.room.getUsers() || {}; } catch (e) { state.flushingOutbox = false; return; }
     var remaining = [];
     var delivered = 0;
     for (var i = 0; i < state.outbox.length; i++) {
@@ -2636,6 +2649,7 @@
     }
     state.outbox = remaining;
     saveOutbox();
+    state.flushingOutbox = false;
     if (delivered) {
       toast(delivered === 1 ? 'Pending message delivered' : delivered + ' pending messages delivered');
       renderSidebar();
@@ -3272,6 +3286,7 @@
     delete state.relationships.accepted[userId];
     delete state.relationships.blocked[userId];
     delete state.relationships.requests[userId];
+    if (state.people && state.people[userId]) { delete state.people[userId]; savePeople(); }
     saveRelationships();
     if (state.active === userId) state.active = ROOM_CONVERSATION;
     renderAdminAccounts();
