@@ -2323,6 +2323,7 @@
       list.appendChild(block);
     });
     renderDmList();
+    syncActiveConversation();
     }
 
   function fileIconHtml(mime, name) {
@@ -2511,11 +2512,25 @@
     updateAdminControls();
     }
 
+  function syncActiveConversation() {
+    var roomBtn = $('room-channel');
+    if (roomBtn) roomBtn.classList.toggle('active', state.active === ROOM_CONVERSATION);
+    Array.prototype.forEach.call(document.querySelectorAll('#channel-list .channel'), function (button) {
+      if (!button.dataset.channel) return;
+      button.classList.toggle('active', state.active === channelConversation(button.dataset.channel));
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('#dm-list .dm-row'), function (row) {
+      if (!row.dataset.user) return;
+      row.classList.toggle('active', state.active === row.dataset.user);
+    });
+  }
+
   function openConversation(conversation) {
     state.active = conversation;
     state.replyTo = null;
     renderReplyBar();
     renderMessages();
+    syncActiveConversation();
     setMobileTab('thread');
     $('message-input').focus();
   }
